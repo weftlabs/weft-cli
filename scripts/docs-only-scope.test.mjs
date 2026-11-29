@@ -146,6 +146,19 @@ test("bad mode exits 2", (t) => {
   assert.equal(result.stdout, "");
 });
 
+test("missing or empty mode exits 2", (t) => {
+  const { cwd } = repo(t, () => {});
+  for (const args of [[], [""]]) {
+    const result = spawnSync("bash", [script, ...args], {
+      cwd,
+      encoding: "utf8",
+      env: cleanEnv,
+    });
+    assert.equal(result.status, 2, `args ${JSON.stringify(args)}`);
+    assert.equal(result.stdout, "");
+  }
+});
+
 test("unknown base fails open: run everything", (t) => {
   const { cwd } = repo(t, (dir) => write(dir, "docs/a.md"));
   for (const base of ["", "0".repeat(40), "f".repeat(40)]) {
