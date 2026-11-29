@@ -30,17 +30,8 @@ export const EXIT_AUTH = 3;
 export const EXIT_API = 4;
 export const EXIT_INTERNAL = 5;
 
-type Command =
-  | "bootstrap"
-  | "auth"
-  | "skill"
-  | "me"
-  | "balance"
-  | "search"
-  | "fetch"
-  | "purchases";
-
-const COMMANDS: Command[] = [
+// Help lists the commands in this order.
+const COMMANDS = [
   "bootstrap",
   "auth",
   "skill",
@@ -49,7 +40,9 @@ const COMMANDS: Command[] = [
   "search",
   "fetch",
   "purchases",
-];
+] as const;
+
+type Command = (typeof COMMANDS)[number];
 
 const WEFT_API_BASE = "https://weft.network";
 const OAUTH_HOST_NAME = "Weft CLI";
@@ -414,7 +407,7 @@ function parseArgs(args: string[]): ParsedArgs {
     throw new CliError(
       EXIT_USAGE,
       "COMMAND_REQUIRED",
-      "Command required: bootstrap, auth, me, balance, search, fetch, or purchases",
+      `Command required: ${COMMANDS.join(", ")}`,
     );
   }
 
@@ -632,11 +625,7 @@ async function requestJson<T>(
   if (!response.ok) {
     if (redactError) {
       throw new CliError(
-        response.status === 401 || response.status === 403
-          ? EXIT_AUTH
-          : response.status >= 500
-            ? EXIT_INTERNAL
-            : EXIT_API,
+        exitCodeForHttpStatus(response.status),
         "OAUTH_TOKEN_ERROR",
         `OAuth token request failed with HTTP ${response.status}`,
       );
@@ -655,6 +644,20 @@ function withCredentials(
     ...headers,
     authorization: `Bearer ${apiKey}`,
   };
+}
+
+function exitCodeForHttpStatus(status: number): number {
+  if (status === 401 || status === 403) return EXIT_AUTH;
+  if (status >= 500) return EXIT_INTERNAL;
+  return EXIT_API;
+}
+
+function assertNever(value: never): never {
+  throw new CliError(
+    EXIT_INTERNAL,
+    "INTERNAL_ERROR",
+    `Unhandled command: ${String(value)}`,
+  );
 }
 
 function ensureOnly(
@@ -686,11 +689,7 @@ async function normalizeError(error: unknown): Promise<CliError> {
     // status 0 is a transport failure with no API response; it exits like an
     // internal failure, not an API rejection.
     const exitCode =
-      error.status === 401 || error.status === 403
-        ? EXIT_AUTH
-        : error.status >= 500 || error.status === 0
-          ? EXIT_INTERNAL
-          : EXIT_API;
+      error.status === 0 ? EXIT_INTERNAL : exitCodeForHttpStatus(error.status);
     return new CliError(exitCode, error.code, error.message, error.details);
   }
   if (error instanceof ResponseError) {
@@ -711,13 +710,12 @@ async function normalizeError(error: unknown): Promise<CliError> {
       nested?.message ??
       body?.error_description ??
       `Weft API returned HTTP ${error.response.status}`;
-    const exitCode =
-      error.response.status === 401 || error.response.status === 403
-        ? EXIT_AUTH
-        : error.response.status >= 500
-          ? EXIT_INTERNAL
-          : EXIT_API;
-    return new CliError(exitCode, code, message, details);
+    return new CliError(
+      exitCodeForHttpStatus(error.response.status),
+      code,
+      message,
+      details,
+    );
   }
   const message = error instanceof Error ? error.message : String(error);
   return new CliError(EXIT_INTERNAL, "INTERNAL_ERROR", message);
@@ -748,6 +746,540 @@ async function defaultWriteOut(value: string): Promise<void> {
   });
 }
 
+type Env = Record<string, string | undefined>;
+type Meta = Record<string, unknown>;
+
+interface CliErrorBody {
+  code: string;
+  message: string;
+  details?: unknown;
+}
+
+interface SuccessLine {
+  schema_version: "1" | "2";
+  ok: true;
+  command: string;
+  meta?: Meta;
+  data: unknown;
+  error?: never;
+}
+
+interface FailureLine {
+  schema_version: "1" | "2";
+  ok: false;
+  command: string;
+  meta?: Meta;
+  error: CliErrorBody;
+  data?: never;
+}
+
+/** The output envelope (docs/contract.md). `meta` always precedes `data`. */
+function line(value: SuccessLine | FailureLine): string {
+  return `${JSON.stringify(value)}\n`;
+}
+
+/** What the output envelope needs to know while a command runs. */
+interface OutputState {
+  /** "unknown", then "help" or the parsed command. */
+  command: string;
+  schemaVersion: "1" | "2";
+  idempotencyKey?: string;
+  meta?: Meta;
+  deliveryReceipt?: Record<string, unknown>;
+}
+
+async function skillInstall(
+  parsed: ParsedArgs,
+  dependencies: CliDependencies,
+  env: Env,
+): Promise<unknown> {
+  if (parsed.positionals[0] !== "install" || parsed.positionals.length > 2) {
+    throw new CliError(
+      EXIT_USAGE,
+      "INVALID_ARGUMENT",
+      "skill requires 'install' and accepts at most one Skill name",
+    );
+  }
+
+  const skillName = parsed.positionals[1];
+  if (skillName) {
+    ensureOnly(parsed.options, ["agent", "global"]);
+    const agent = requiredOption(parsed.options, "agent");
+    if (!SKILL_NAME_PATTERN.test(skillName)) {
+      throw new CliError(
+        EXIT_USAGE,
+        "INVALID_ARGUMENT",
+        "Skill name must contain only lowercase letters, numbers, and single hyphens",
+      );
+    }
+    if (CORE_SKILL_NAMES.has(skillName)) {
+      throw new CliError(
+        EXIT_USAGE,
+        "INVALID_ARGUMENT",
+        `Use 'weft skill install' without a name to install the core ${skillName} Skill`,
+      );
+    }
+    if (!SKILL_NAME_PATTERN.test(agent)) {
+      throw new CliError(
+        EXIT_USAGE,
+        "INVALID_ARGUMENT",
+        "Agent name must contain only lowercase letters, numbers, and single hyphens",
+      );
+    }
+
+    const processArgs = [
+      "--yes",
+      "skills",
+      "add",
+      "weftlabs/skills",
+      "--skill",
+      skillName,
+      "--agent",
+      agent,
+      "--yes",
+      ...(parsed.options.get("global") === true ? ["--global"] : []),
+    ];
+    const invocation = npxProcessInvocation(processArgs, dependencies, env);
+    const result = await (dependencies.runProcess ?? defaultRunProcess)(
+      invocation.executable,
+      invocation.arguments,
+    );
+    if (result.exitCode !== 0) {
+      const remediation = `npx ${processArgs.join(" ")}`;
+      throw new CliError(
+        EXIT_INTERNAL,
+        "SKILL_INSTALL_FAILED",
+        `Could not install ${skillName}. Run '${remediation}' directly for more detail.`,
+        {
+          executable: invocation.executable,
+          arguments: invocation.arguments,
+          exit_code: result.exitCode,
+          stderr: result.stderr,
+        },
+      );
+    }
+    return {
+      status: "installed",
+      skill: skillName,
+      agent,
+      scope: parsed.options.get("global") === true ? "global" : "project",
+    };
+  }
+
+  ensureOnly(parsed.options, []);
+  const installSkill = await loadSkillInstaller();
+  const result = await installSkill({ force: true });
+  return {
+    status: result.status,
+    installed: result.installed,
+    hosts: result.hosts,
+    ...(result.reason === undefined ? {} : { reason: result.reason }),
+    ...(result.warnings.length === 0 ? {} : { warnings: result.warnings }),
+  };
+}
+
+async function bootstrapAccount(
+  parsed: ParsedArgs,
+  env: Env,
+  fetchApi: typeof fetch,
+  baseUrl: string,
+): Promise<unknown> {
+  ensureOnly(parsed.options, ["email", "agent-name", "reason"]);
+  if (parsed.positionals.length !== 0) {
+    throw new CliError(
+      EXIT_USAGE,
+      "INVALID_ARGUMENT",
+      "bootstrap does not accept positional arguments",
+    );
+  }
+  const email = requiredOption(parsed.options, "email");
+  const agentName = requiredOption(parsed.options, "agent-name");
+  const reason = requiredOption(parsed.options, "reason");
+
+  const bootstrap = await requestJson<BootstrapCreateResponse>(
+    fetchApi,
+    `${baseUrl}/api/v1/account_bootstraps`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        email,
+        agent_name: agentName,
+        host_name: OAUTH_HOST_NAME,
+        reason,
+      }),
+    },
+  );
+
+  const stored: BootstrapCredentials = {
+    ...bootstrap.data,
+    base_url: baseUrl,
+  };
+
+  await writeStoredCredentials(env, stored);
+  return noSecretFields(stored);
+}
+
+async function authStatus(
+  parsed: ParsedArgs,
+  env: Env,
+  fetchApi: typeof fetch,
+): Promise<unknown> {
+  ensureOnly(parsed.options, []);
+  if (parsed.positionals.length !== 1 || parsed.positionals[0] !== "status") {
+    throw new CliError(
+      EXIT_USAGE,
+      "INVALID_ARGUMENT",
+      "auth requires 'status'",
+    );
+  }
+
+  const stored = await readStoredCredentials(env);
+  if (isOAuthCredentials(stored)) {
+    return {
+      status: "consumed",
+      authentication: "oauth",
+      scope: stored.scope,
+    };
+  }
+  if (isLegacyBootstrapCredentials(stored)) {
+    const status = await requestJson<BootstrapStatus>(
+      fetchApi,
+      `${stored.base_url}/api/v1/account_bootstraps/${stored.bootstrap_id}`,
+      {
+        method: "GET",
+        headers: withCredentials({}, stored.temporary_api_key),
+      },
+    );
+    if (status.data.status !== "claimed" && status.data.status !== "consumed") {
+      return { status: status.data.status };
+    }
+
+    const token = await requestJson<OAuthTokenResponse>(
+      fetchApi,
+      `${stored.base_url}/oauth/token`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+          device_code: stored.device_code,
+          client_id: stored.client_id,
+          name: "Weft CLI",
+        }).toString(),
+      },
+      true,
+    );
+    const oauth: OAuthCredentials = {
+      version: 1,
+      type: "oauth",
+      base_url: stored.base_url,
+      client_id: stored.client_id,
+      access_token: token.access_token,
+      refresh_token: token.refresh_token,
+      token_type: token.token_type,
+      scope: token.scope,
+      expiry: new Date(Date.now() + token.expires_in * 1000).toISOString(),
+    };
+    const active = await withCredentialsLock(env, async () => {
+      const current = await readStoredCredentials(env);
+      if (isOAuthCredentials(current)) return current;
+      if (
+        !isLegacyBootstrapCredentials(current) ||
+        JSON.stringify(current) !== JSON.stringify(stored)
+      ) {
+        throw new CliError(
+          EXIT_AUTH,
+          "CREDENTIALS_CHANGED",
+          "Stored credentials changed; rerun auth status",
+        );
+      }
+      await writeStoredCredentialsWhileLocked(env, oauth);
+      return oauth;
+    });
+    return {
+      status: "consumed",
+      authentication: "oauth",
+      scope: active.scope,
+    };
+  }
+  if (!stored) {
+    throw new CliError(
+      EXIT_AUTH,
+      "BOOTSTRAP_REQUIRED",
+      "Run weft bootstrap before auth status",
+    );
+  }
+
+  const status = await requestJson<BootstrapStatus>(
+    fetchApi,
+    `${stored.base_url}/api/v1/account_bootstraps/${stored.id}`,
+    {
+      method: "GET",
+      headers: withCredentials({}, stored.temporary_api_key),
+    },
+  );
+
+  const merged: BootstrapCredentials = {
+    base_url: stored.base_url,
+    id: status.data.id ?? stored.id,
+    status: status.data.status,
+    capabilities: status.data.capabilities ?? stored.capabilities,
+    expires_at:
+      status.data.expires_at === undefined
+        ? stored.expires_at
+        : status.data.expires_at,
+    approval: status.data.approval ?? stored.approval,
+    temporary_api_key: stored.temporary_api_key,
+  };
+  const active = await withCredentialsLock(env, async () => {
+    const current = await readStoredCredentials(env);
+    if (JSON.stringify(current) !== JSON.stringify(stored)) {
+      throw new CliError(
+        EXIT_AUTH,
+        "CREDENTIALS_CHANGED",
+        "Stored credentials changed; rerun auth status",
+      );
+    }
+    await writeStoredCredentialsWhileLocked(env, merged);
+    return merged;
+  });
+
+  return noSecretFields(active);
+}
+
+/** Credential policy of the API commands: --api-key-stdin, WEFT_API_KEY, then stored credentials. */
+async function authenticatedClient(
+  parsed: ParsedArgs,
+  dependencies: CliDependencies,
+  env: Env,
+  fetchApi: typeof fetch,
+  baseUrl: string,
+): Promise<WeftClient> {
+  const rawKey = parsed.apiKeyStdin
+    ? await (dependencies.readStdin ?? defaultReadStdin)()
+    : env.WEFT_API_KEY;
+  let apiKey = rawKey?.trim();
+  let authenticatedBaseUrl = baseUrl;
+  if (parsed.apiKeyStdin && !apiKey) {
+    throw new CliError(
+      EXIT_AUTH,
+      "API_KEY_REQUIRED",
+      "--api-key-stdin requires a non-empty API key",
+    );
+  }
+  if (!apiKey && !parsed.apiKeyStdin) {
+    let stored = await readStoredCredentials(env);
+    if (isOAuthCredentials(stored) && oauthNeedsRefresh(stored)) {
+      stored = await withCredentialsLock(env, async () => {
+        const current = await readStoredCredentials(env);
+        if (isOAuthCredentials(current) && oauthNeedsRefresh(current)) {
+          return refreshOAuthCredentials(fetchApi, env, current);
+        }
+        return current;
+      });
+    }
+    apiKey = resolveApiKeyFromStored(stored);
+    if (stored) {
+      authenticatedBaseUrl = stored.base_url;
+    }
+  }
+
+  if (!apiKey) {
+    throw new CliError(
+      EXIT_AUTH,
+      "API_KEY_REQUIRED",
+      "Set WEFT_API_KEY, pass --api-key-stdin, or store credentials",
+    );
+  }
+
+  return new WeftClient({
+    apiKey,
+    baseUrl: authenticatedBaseUrl,
+    fetchApi,
+  });
+}
+
+async function search(
+  parsed: ParsedArgs,
+  client: WeftClient,
+): Promise<unknown> {
+  ensureOnly(parsed.options, ["max-results"]);
+  if (parsed.positionals.length !== 1) {
+    throw new CliError(
+      EXIT_USAGE,
+      "INVALID_ARGUMENT",
+      "search requires exactly one query",
+    );
+  }
+  return client.search({
+    query: parsed.positionals[0],
+    maxResults: positiveInteger(
+      parsed.options.get("max-results"),
+      "--max-results",
+      50,
+    ),
+  });
+}
+
+async function purchases(
+  parsed: ParsedArgs,
+  client: WeftClient,
+): Promise<unknown> {
+  ensureOnly(parsed.options, ["page", "per-page"]);
+  if (parsed.positionals.length > 1) {
+    throw new CliError(
+      EXIT_USAGE,
+      "INVALID_ARGUMENT",
+      "purchases accepts at most one purchase ID",
+    );
+  }
+  return parsed.positionals[0]
+    ? client.purchase(positiveInteger(parsed.positionals[0], "purchase ID")!)
+    : client.purchases({
+        page: positiveInteger(parsed.options.get("page"), "--page"),
+        perPage: positiveInteger(
+          parsed.options.get("per-page"),
+          "--per-page",
+          100,
+        ),
+      });
+}
+
+/**
+ * Paid fetch. It sets `out` in a fixed order, because each later failure
+ * reports what is set by then: the schema version, then the idempotency key,
+ * then the receipt and the saved paths.
+ */
+async function runFetch(
+  parsed: ParsedArgs,
+  client: WeftClient,
+  env: Env,
+  dependencies: CliDependencies,
+  out: OutputState,
+): Promise<unknown> {
+  ensureOnly(parsed.options, [
+    "max-cost-usd",
+    "method",
+    "body",
+    "header",
+    "idempotency-key",
+    "raw",
+  ]);
+  const raw = parsed.options.has("raw");
+  out.schemaVersion = raw ? "1" : "2";
+  if (parsed.positionals.length !== 1) {
+    throw new CliError(
+      EXIT_USAGE,
+      "INVALID_ARGUMENT",
+      "fetch requires exactly one URL",
+    );
+  }
+  const maxCostUsd = requiredOption(parsed.options, "max-cost-usd");
+  if (!/^\d+(?:\.\d+)?$/.test(maxCostUsd)) {
+    throw new CliError(
+      EXIT_USAGE,
+      "INVALID_ARGUMENT",
+      "--max-cost-usd must be a non-negative decimal",
+    );
+  }
+  const method = parsed.options.get("method");
+  const rawBody = parsed.options.get("body");
+  let body: PaidFetchRequest["body"];
+  if (typeof rawBody === "string") {
+    try {
+      JSON.parse(rawBody);
+    } catch {
+      throw new CliError(EXIT_USAGE, "INVALID_ARGUMENT", "--body must be JSON");
+    }
+    body = rawBody;
+  }
+  const headers = fetchHeaders(
+    parsed.options.get("header"),
+    typeof rawBody === "string",
+  );
+  const request: PaidFetchRequest = {
+    url: parsed.positionals[0],
+    maxCostUsd,
+    method:
+      typeof method === "string"
+        ? (method.toUpperCase() as PaidFetchRequest["method"])
+        : undefined,
+    body,
+    headers,
+  };
+  const explicitKey = parsed.options.get("idempotency-key");
+  const idempotencyKey =
+    typeof explicitKey === "string"
+      ? explicitKey
+      : (dependencies.generateIdempotencyKey ?? randomUUID)();
+  out.idempotencyKey = idempotencyKey;
+  let resultDirectory: string | undefined;
+  if (!raw) {
+    try {
+      resultDirectory = await reserveResultDirectory(env);
+    } catch {
+      throw new CliError(
+        EXIT_INTERNAL,
+        "RESULT_STORAGE_UNAVAILABLE",
+        "Cannot reserve local result storage. Set WEFT_RESULTS_DIR to a directory you own that is writable only by you, with no symlink at that path, then retry. No fetch was sent.",
+      );
+    }
+  }
+  const response = await client.fetch(request, { idempotencyKey });
+  out.meta = { idempotency_key: idempotencyKey };
+  let data: unknown = response;
+  const { bodyBase64, ...receipt } = response;
+  out.deliveryReceipt = receipt;
+  if (resultDirectory) {
+    const savedPath = join(resultDirectory, "body");
+    const receiptPath = join(resultDirectory, "receipt.json");
+    const bytes =
+      typeof bodyBase64 === "string"
+        ? Buffer.from(bodyBase64, "base64")
+        : undefined;
+    if (!bytes || bytes.toString("base64") !== bodyBase64) {
+      throw new CliError(
+        EXIT_INTERNAL,
+        "RESULT_DECODE_FAILED",
+        "Fetch returned invalid Base64. No body was saved. Keep this receipt and retry the same request with --idempotency-key and the same key; if it persists, report the artifact ID to support.",
+        { receipt, file_complete: false },
+      );
+    }
+    try {
+      out.meta = {
+        ...out.meta,
+        saved_path: savedPath,
+        receipt_path: receiptPath,
+        byte_count: bytes.length,
+      };
+      await writeResultFile(
+        receiptPath,
+        `${JSON.stringify({ schema_version: "2", meta: out.meta, data: receipt })}\n`,
+      );
+      await writeResultFile(savedPath, bytes);
+      data = { ...receipt, ...readableBody(bytes, response.headers) };
+    } catch {
+      throw new CliError(
+        EXIT_INTERNAL,
+        "RESULT_STORAGE_FAILED",
+        "Fetch returned, but local result delivery failed. Keep this receipt. Check local storage, then retry the same request with --idempotency-key and the key below. Do not use a new key.",
+        {
+          receipt,
+          saved_path: savedPath,
+          receipt_path: receiptPath,
+          file_complete: false,
+        },
+      );
+    }
+  }
+  return data;
+}
+
 export async function runCli(
   args: string[],
   dependencies: CliDependencies = {},
@@ -755,11 +1287,7 @@ export async function runCli(
   const outputWriter = dependencies.writeOut ?? defaultWriteOut;
   const writeErr =
     dependencies.writeErr ?? ((value) => process.stderr.write(value));
-  let command = "unknown";
-  let idempotencyKey: string | undefined;
-  let schemaVersion = "1";
-  let meta: Record<string, unknown> | undefined;
-  let deliveryReceipt: Record<string, unknown> | undefined;
+  const out: OutputState = { command: "unknown", schemaVersion: "1" };
   const fetchApi = dependencies.fetchApi ?? fetch;
   const writeOut = async (value: string) => {
     try {
@@ -767,587 +1295,99 @@ export async function runCli(
     } catch {
       throw new CliError(
         EXIT_INTERNAL,
-        command === "fetch" ? "RESULT_OUTPUT_FAILED" : "OUTPUT_FAILED",
+        out.command === "fetch" ? "RESULT_OUTPUT_FAILED" : "OUTPUT_FAILED",
         "Cannot write stdout. Use the saved result paths below if present. Otherwise keep this receipt and retry the same fetch with --idempotency-key and the same key.",
-        deliveryReceipt === undefined
+        out.deliveryReceipt === undefined
           ? undefined
-          : { receipt: deliveryReceipt },
+          : { receipt: out.deliveryReceipt },
       );
     }
+  };
+  // The only success write. Always await it inside the try below, so a
+  // failing writer reaches the catch and exits with a JSON error.
+  const writeSuccess = async (data: unknown): Promise<void> => {
+    await writeOut(
+      line({
+        schema_version: out.schemaVersion,
+        ok: true,
+        command: out.command,
+        ...(out.meta === undefined ? {} : { meta: out.meta }),
+        data,
+      }),
+    );
   };
 
   try {
     rejectUnsafeCredentialArgument(args);
     const help = requestedHelp(args);
     if (help !== undefined) {
-      command = "help";
-      await writeOut(
-        `${JSON.stringify({
-          schema_version: "1",
-          ok: true,
-          command,
-          data: helpData(help),
-        })}\n`,
-      );
+      out.command = "help";
+      await writeSuccess(helpData(help));
       return EXIT_SUCCESS;
     }
 
     const parsed = parseArgs(args);
-    command = parsed.command;
+    out.command = parsed.command;
     const env = dependencies.env ?? process.env;
 
-    if (parsed.command === "skill") {
-      if (
-        parsed.positionals[0] !== "install" ||
-        parsed.positionals.length > 2
-      ) {
-        throw new CliError(
-          EXIT_USAGE,
-          "INVALID_ARGUMENT",
-          "skill requires 'install' and accepts at most one Skill name",
-        );
-      }
-
-      const skillName = parsed.positionals[1];
-      if (skillName) {
-        ensureOnly(parsed.options, ["agent", "global"]);
-        const agent = requiredOption(parsed.options, "agent");
-        if (!SKILL_NAME_PATTERN.test(skillName)) {
-          throw new CliError(
-            EXIT_USAGE,
-            "INVALID_ARGUMENT",
-            "Skill name must contain only lowercase letters, numbers, and single hyphens",
-          );
-        }
-        if (CORE_SKILL_NAMES.has(skillName)) {
-          throw new CliError(
-            EXIT_USAGE,
-            "INVALID_ARGUMENT",
-            `Use 'weft skill install' without a name to install the core ${skillName} Skill`,
-          );
-        }
-        if (!SKILL_NAME_PATTERN.test(agent)) {
-          throw new CliError(
-            EXIT_USAGE,
-            "INVALID_ARGUMENT",
-            "Agent name must contain only lowercase letters, numbers, and single hyphens",
-          );
-        }
-
-        const processArgs = [
-          "--yes",
-          "skills",
-          "add",
-          "weftlabs/skills",
-          "--skill",
-          skillName,
-          "--agent",
-          agent,
-          "--yes",
-          ...(parsed.options.get("global") === true ? ["--global"] : []),
-        ];
-        const invocation = npxProcessInvocation(processArgs, dependencies, env);
-        const result = await (dependencies.runProcess ?? defaultRunProcess)(
-          invocation.executable,
-          invocation.arguments,
-        );
-        if (result.exitCode !== 0) {
-          const remediation = `npx ${processArgs.join(" ")}`;
-          throw new CliError(
-            EXIT_INTERNAL,
-            "SKILL_INSTALL_FAILED",
-            `Could not install ${skillName}. Run '${remediation}' directly for more detail.`,
-            {
-              executable: invocation.executable,
-              arguments: invocation.arguments,
-              exit_code: result.exitCode,
-              stderr: result.stderr,
-            },
-          );
-        }
-        await writeOut(
-          `${JSON.stringify({
-            schema_version: "1",
-            ok: true,
-            command,
-            data: {
-              status: "installed",
-              skill: skillName,
-              agent,
-              scope:
-                parsed.options.get("global") === true ? "global" : "project",
-            },
-          })}\n`,
-        );
-        return EXIT_SUCCESS;
-      }
-
-      ensureOnly(parsed.options, []);
-      const installSkill = await loadSkillInstaller();
-      const result = await installSkill({ force: true });
-      await writeOut(
-        `${JSON.stringify({
-          schema_version: "1",
-          ok: true,
-          command,
-          data: {
-            status: result.status,
-            installed: result.installed,
-            hosts: result.hosts,
-            ...(result.reason === undefined ? {} : { reason: result.reason }),
-            ...(result.warnings.length === 0
-              ? {}
-              : { warnings: result.warnings }),
-          },
-        })}\n`,
-      );
-      return EXIT_SUCCESS;
-    }
-
-    const baseUrl = baseApiUrl(parsed.baseUrl, env);
-    await installSkillInBackground();
-
-    if (parsed.command === "bootstrap") {
-      ensureOnly(parsed.options, ["email", "agent-name", "reason"]);
-      if (parsed.positionals.length !== 0) {
-        throw new CliError(
-          EXIT_USAGE,
-          "INVALID_ARGUMENT",
-          "bootstrap does not accept positional arguments",
-        );
-      }
-      const email = requiredOption(parsed.options, "email");
-      const agentName = requiredOption(parsed.options, "agent-name");
-      const reason = requiredOption(parsed.options, "reason");
-
-      const bootstrap = await requestJson<BootstrapCreateResponse>(
-        fetchApi,
-        `${baseUrl}/api/v1/account_bootstraps`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            email,
-            agent_name: agentName,
-            host_name: OAUTH_HOST_NAME,
-            reason,
-          }),
-        },
-      );
-
-      const stored: BootstrapCredentials = {
-        ...bootstrap.data,
-        base_url: baseUrl,
-      };
-
-      await writeStoredCredentials(env, stored);
-
-      await writeOut(
-        `${JSON.stringify({
-          schema_version: "1",
-          ok: true,
-          command,
-          data: noSecretFields(stored),
-        })}\n`,
-      );
-      return EXIT_SUCCESS;
-    }
-
-    if (parsed.command === "auth") {
-      ensureOnly(parsed.options, []);
-      if (
-        parsed.positionals.length !== 1 ||
-        parsed.positionals[0] !== "status"
-      ) {
-        throw new CliError(
-          EXIT_USAGE,
-          "INVALID_ARGUMENT",
-          "auth requires 'status'",
-        );
-      }
-
-      const stored = await readStoredCredentials(env);
-      if (isOAuthCredentials(stored)) {
-        await writeOut(
-          `${JSON.stringify({
-            schema_version: "1",
-            ok: true,
-            command,
-            data: {
-              status: "consumed",
-              authentication: "oauth",
-              scope: stored.scope,
-            },
-          })}\n`,
-        );
-        return EXIT_SUCCESS;
-      }
-      if (isLegacyBootstrapCredentials(stored)) {
-        const status = await requestJson<BootstrapStatus>(
-          fetchApi,
-          `${stored.base_url}/api/v1/account_bootstraps/${stored.bootstrap_id}`,
-          {
-            method: "GET",
-            headers: withCredentials({}, stored.temporary_api_key),
-          },
-        );
-        if (
-          status.data.status !== "claimed" &&
-          status.data.status !== "consumed"
-        ) {
-          await writeOut(
-            `${JSON.stringify({
-              schema_version: "1",
-              ok: true,
-              command,
-              data: { status: status.data.status },
-            })}\n`,
-          );
-          return EXIT_SUCCESS;
-        }
-
-        const token = await requestJson<OAuthTokenResponse>(
-          fetchApi,
-          `${stored.base_url}/oauth/token`,
-          {
-            method: "POST",
-            headers: {
-              "content-type": "application/x-www-form-urlencoded",
-            },
-            body: new URLSearchParams({
-              grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-              device_code: stored.device_code,
-              client_id: stored.client_id,
-              name: "Weft CLI",
-            }).toString(),
-          },
-          true,
-        );
-        const oauth: OAuthCredentials = {
-          version: 1,
-          type: "oauth",
-          base_url: stored.base_url,
-          client_id: stored.client_id,
-          access_token: token.access_token,
-          refresh_token: token.refresh_token,
-          token_type: token.token_type,
-          scope: token.scope,
-          expiry: new Date(Date.now() + token.expires_in * 1000).toISOString(),
-        };
-        const active = await withCredentialsLock(env, async () => {
-          const current = await readStoredCredentials(env);
-          if (isOAuthCredentials(current)) return current;
-          if (
-            !isLegacyBootstrapCredentials(current) ||
-            JSON.stringify(current) !== JSON.stringify(stored)
-          ) {
-            throw new CliError(
-              EXIT_AUTH,
-              "CREDENTIALS_CHANGED",
-              "Stored credentials changed; rerun auth status",
-            );
-          }
-          await writeStoredCredentialsWhileLocked(env, oauth);
-          return oauth;
-        });
-        await writeOut(
-          `${JSON.stringify({
-            schema_version: "1",
-            ok: true,
-            command,
-            data: {
-              status: "consumed",
-              authentication: "oauth",
-              scope: active.scope,
-            },
-          })}\n`,
-        );
-        return EXIT_SUCCESS;
-      }
-      if (!stored) {
-        throw new CliError(
-          EXIT_AUTH,
-          "BOOTSTRAP_REQUIRED",
-          "Run weft bootstrap before auth status",
-        );
-      }
-
-      const status = await requestJson<BootstrapStatus>(
-        fetchApi,
-        `${stored.base_url}/api/v1/account_bootstraps/${stored.id}`,
-        {
-          method: "GET",
-          headers: withCredentials({}, stored.temporary_api_key),
-        },
-      );
-
-      const merged: BootstrapCredentials = {
-        base_url: stored.base_url,
-        id: status.data.id ?? stored.id,
-        status: status.data.status,
-        capabilities: status.data.capabilities ?? stored.capabilities,
-        expires_at:
-          status.data.expires_at === undefined
-            ? stored.expires_at
-            : status.data.expires_at,
-        approval: status.data.approval ?? stored.approval,
-        temporary_api_key: stored.temporary_api_key,
-      };
-      const active = await withCredentialsLock(env, async () => {
-        const current = await readStoredCredentials(env);
-        if (JSON.stringify(current) !== JSON.stringify(stored)) {
-          throw new CliError(
-            EXIT_AUTH,
-            "CREDENTIALS_CHANGED",
-            "Stored credentials changed; rerun auth status",
-          );
-        }
-        await writeStoredCredentialsWhileLocked(env, merged);
-        return merged;
-      });
-
-      await writeOut(
-        `${JSON.stringify({
-          schema_version: "1",
-          ok: true,
-          command,
-          data: noSecretFields(active),
-        })}\n`,
-      );
-      return EXIT_SUCCESS;
-    }
-
-    const rawKey = parsed.apiKeyStdin
-      ? await (dependencies.readStdin ?? defaultReadStdin)()
-      : env.WEFT_API_KEY;
-    let apiKey = rawKey?.trim();
-    let authenticatedBaseUrl = baseUrl;
-    if (parsed.apiKeyStdin && !apiKey) {
-      throw new CliError(
-        EXIT_AUTH,
-        "API_KEY_REQUIRED",
-        "--api-key-stdin requires a non-empty API key",
-      );
-    }
-    if (!apiKey && !parsed.apiKeyStdin) {
-      let stored = await readStoredCredentials(env);
-      if (isOAuthCredentials(stored) && oauthNeedsRefresh(stored)) {
-        stored = await withCredentialsLock(env, async () => {
-          const current = await readStoredCredentials(env);
-          if (isOAuthCredentials(current) && oauthNeedsRefresh(current)) {
-            return refreshOAuthCredentials(fetchApi, env, current);
-          }
-          return current;
-        });
-      }
-      apiKey = resolveApiKeyFromStored(stored);
-      if (stored) {
-        authenticatedBaseUrl = stored.base_url;
-      }
-    }
-
-    if (!apiKey) {
-      throw new CliError(
-        EXIT_AUTH,
-        "API_KEY_REQUIRED",
-        "Set WEFT_API_KEY, pass --api-key-stdin, or store credentials",
-      );
-    }
-
-    const client = new WeftClient({
-      apiKey,
-      baseUrl: authenticatedBaseUrl,
-      fetchApi,
-    });
-
+    // Each branch only selects `data`; the one write is after the dispatch.
     let data: unknown;
-    if (parsed.command === "me") {
-      ensureOnly(parsed.options, []);
-      data = await client.me();
-    } else if (parsed.command === "balance") {
-      ensureOnly(parsed.options, []);
-      data = await client.balance();
-    } else if (parsed.command === "search") {
-      ensureOnly(parsed.options, ["max-results"]);
-      if (parsed.positionals.length !== 1) {
-        throw new CliError(
-          EXIT_USAGE,
-          "INVALID_ARGUMENT",
-          "search requires exactly one query",
-        );
-      }
-      data = await client.search({
-        query: parsed.positionals[0],
-        maxResults: positiveInteger(
-          parsed.options.get("max-results"),
-          "--max-results",
-          50,
-        ),
-      });
-    } else if (parsed.command === "fetch") {
-      ensureOnly(parsed.options, [
-        "max-cost-usd",
-        "method",
-        "body",
-        "header",
-        "idempotency-key",
-        "raw",
-      ]);
-      const raw = parsed.options.has("raw");
-      schemaVersion = raw ? "1" : "2";
-      if (parsed.positionals.length !== 1) {
-        throw new CliError(
-          EXIT_USAGE,
-          "INVALID_ARGUMENT",
-          "fetch requires exactly one URL",
-        );
-      }
-      const maxCostUsd = requiredOption(parsed.options, "max-cost-usd");
-      if (!/^\d+(?:\.\d+)?$/.test(maxCostUsd)) {
-        throw new CliError(
-          EXIT_USAGE,
-          "INVALID_ARGUMENT",
-          "--max-cost-usd must be a non-negative decimal",
-        );
-      }
-      const method = parsed.options.get("method");
-      const rawBody = parsed.options.get("body");
-      let body: PaidFetchRequest["body"];
-      if (typeof rawBody === "string") {
-        try {
-          JSON.parse(rawBody);
-        } catch {
-          throw new CliError(
-            EXIT_USAGE,
-            "INVALID_ARGUMENT",
-            "--body must be JSON",
-          );
-        }
-        body = rawBody;
-      }
-      const headers = fetchHeaders(
-        parsed.options.get("header"),
-        typeof rawBody === "string",
-      );
-      const request: PaidFetchRequest = {
-        url: parsed.positionals[0],
-        maxCostUsd,
-        method:
-          typeof method === "string"
-            ? (method.toUpperCase() as PaidFetchRequest["method"])
-            : undefined,
-        body,
-        headers,
-      };
-      const explicitKey = parsed.options.get("idempotency-key");
-      idempotencyKey =
-        typeof explicitKey === "string"
-          ? explicitKey
-          : (dependencies.generateIdempotencyKey ?? randomUUID)();
-      let resultDirectory: string | undefined;
-      if (!raw) {
-        try {
-          resultDirectory = await reserveResultDirectory(env);
-        } catch {
-          throw new CliError(
-            EXIT_INTERNAL,
-            "RESULT_STORAGE_UNAVAILABLE",
-            "Cannot reserve local result storage. Set WEFT_RESULTS_DIR to a directory you own that is writable only by you, with no symlink at that path, then retry. No fetch was sent.",
-          );
-        }
-      }
-      const response = await client.fetch(request, { idempotencyKey });
-      meta = { idempotency_key: idempotencyKey };
-      data = response;
-      const { bodyBase64, ...receipt } = response;
-      deliveryReceipt = receipt;
-      if (resultDirectory) {
-        const savedPath = join(resultDirectory, "body");
-        const receiptPath = join(resultDirectory, "receipt.json");
-        const bytes =
-          typeof bodyBase64 === "string"
-            ? Buffer.from(bodyBase64, "base64")
-            : undefined;
-        if (!bytes || bytes.toString("base64") !== bodyBase64) {
-          throw new CliError(
-            EXIT_INTERNAL,
-            "RESULT_DECODE_FAILED",
-            "Fetch returned invalid Base64. No body was saved. Keep this receipt and retry the same request with --idempotency-key and the same key; if it persists, report the artifact ID to support.",
-            { receipt, file_complete: false },
-          );
-        }
-        try {
-          meta = {
-            ...meta,
-            saved_path: savedPath,
-            receipt_path: receiptPath,
-            byte_count: bytes.length,
-          };
-          await writeResultFile(
-            receiptPath,
-            `${JSON.stringify({ schema_version: "2", meta, data: receipt })}\n`,
-          );
-          await writeResultFile(savedPath, bytes);
-          data = { ...receipt, ...readableBody(bytes, response.headers) };
-        } catch {
-          throw new CliError(
-            EXIT_INTERNAL,
-            "RESULT_STORAGE_FAILED",
-            "Fetch returned, but local result delivery failed. Keep this receipt. Check local storage, then retry the same request with --idempotency-key and the key below. Do not use a new key.",
-            {
-              receipt,
-              saved_path: savedPath,
-              receipt_path: receiptPath,
-              file_complete: false,
-            },
-          );
-        }
-      }
+    if (parsed.command === "skill") {
+      // No base URL and no background Skill sync.
+      data = await skillInstall(parsed, dependencies, env);
     } else {
-      ensureOnly(parsed.options, ["page", "per-page"]);
-      if (parsed.positionals.length > 1) {
-        throw new CliError(
-          EXIT_USAGE,
-          "INVALID_ARGUMENT",
-          "purchases accepts at most one purchase ID",
+      const baseUrl = baseApiUrl(parsed.baseUrl, env);
+      await installSkillInBackground();
+      if (parsed.command === "bootstrap") {
+        data = await bootstrapAccount(parsed, env, fetchApi, baseUrl);
+      } else if (parsed.command === "auth") {
+        data = await authStatus(parsed, env, fetchApi);
+      } else {
+        // Credentials first, then command validation.
+        const client = await authenticatedClient(
+          parsed,
+          dependencies,
+          env,
+          fetchApi,
+          baseUrl,
         );
+        switch (parsed.command) {
+          case "me":
+            ensureOnly(parsed.options, []);
+            data = await client.me();
+            break;
+          case "balance":
+            ensureOnly(parsed.options, []);
+            data = await client.balance();
+            break;
+          case "search":
+            data = await search(parsed, client);
+            break;
+          case "fetch":
+            data = await runFetch(parsed, client, env, dependencies, out);
+            break;
+          case "purchases":
+            data = await purchases(parsed, client);
+            break;
+          default:
+            // A new Command without a case fails to compile here.
+            assertNever(parsed.command);
+        }
       }
-      data = parsed.positionals[0]
-        ? await client.purchase(
-            positiveInteger(parsed.positionals[0], "purchase ID")!,
-          )
-        : await client.purchases({
-            page: positiveInteger(parsed.options.get("page"), "--page"),
-            perPage: positiveInteger(
-              parsed.options.get("per-page"),
-              "--per-page",
-              100,
-            ),
-          });
     }
 
-    await writeOut(
-      `${JSON.stringify({
-        schema_version: schemaVersion,
-        ok: true,
-        command,
-        ...(meta === undefined ? {} : { meta }),
-        data,
-      })}\n`,
-    );
+    await writeSuccess(data);
     return EXIT_SUCCESS;
   } catch (error) {
     const normalized = await normalizeError(error);
     writeErr(
-      `${JSON.stringify({
-        schema_version: schemaVersion,
+      line({
+        schema_version: out.schemaVersion,
         ok: false,
-        command,
-        ...(idempotencyKey === undefined
+        command: out.command,
+        ...(out.idempotencyKey === undefined
           ? {}
-          : { meta: { ...meta, idempotency_key: idempotencyKey } }),
+          : { meta: { ...out.meta, idempotency_key: out.idempotencyKey } }),
         error: {
           code: normalized.code,
           message: normalized.message,
@@ -1355,7 +1395,7 @@ export async function runCli(
             ? {}
             : { details: normalized.details }),
         },
-      })}\n`,
+      }),
     );
     return normalized.exitCode;
   }

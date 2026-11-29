@@ -1631,6 +1631,21 @@ describe("command dispatch and output", () => {
     throw new Error("broken pipe");
   };
 
+  it("lists every command when none is given", async () => {
+    const io = capture();
+    expect(await runCli([], { ...io, env: {} })).toBe(EXIT_USAGE);
+    expect(JSON.parse(io.err[0])).toMatchObject({
+      schema_version: "1",
+      ok: false,
+      command: "unknown",
+      error: {
+        code: "COMMAND_REQUIRED",
+        message:
+          "Command required: bootstrap, auth, skill, me, balance, search, fetch, purchases",
+      },
+    });
+  });
+
   it("rejects an unknown command", async () => {
     const io = capture();
     expect(await runCli(["refund"], { ...io, env: {} })).toBe(EXIT_USAGE);
