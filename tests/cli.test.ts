@@ -1624,3 +1624,193 @@ describe("base URL transport", () => {
     expect(String(fetchApi.mock.calls[0][0])).toBe(`${baseUrl}/api/v1/me`);
   });
 });
+
+describe("command dispatch and output", () => {
+  const withKey = { WEFT_API_KEY: "wk_test" };
+  const brokenStdout = () => {
+    throw new Error("broken pipe");
+  };
+
+  it("rejects an unknown command", async () => {
+    const io = capture();
+    expect(await runCli(["refund"], { ...io, env: {} })).toBe(EXIT_USAGE);
+    expect(JSON.parse(io.err[0])).toMatchObject({
+      schema_version: "1",
+      ok: false,
+      command: "unknown",
+      error: { code: "UNKNOWN_COMMAND" },
+    });
+  });
+
+  it("rejects an unknown fetch option with schema 1 and no meta", async () => {
+    const io = capture();
+    const fetchApi = vi.fn();
+    expect(
+      await runCli(["fetch", "https://merchant.example", "--bogus", "x"], {
+        ...io,
+        env: withKey,
+        fetchApi,
+      }),
+    ).toBe(EXIT_USAGE);
+    const output = JSON.parse(io.err[0]);
+    expect(output).toMatchObject({
+      schema_version: "1",
+      command: "fetch",
+      error: { code: "UNKNOWN_OPTION" },
+    });
+    expect(output).not.toHaveProperty("meta");
+    expect(fetchApi).not.toHaveBeenCalled();
+  });
+
+  it("reports later fetch usage errors as schema 2, or schema 1 with --raw", async () => {
+    for (const [extra, schemaVersion] of [
+      [[], "2"],
+      [["--raw"], "1"],
+    ] as const) {
+      const io = capture();
+      expect(
+        await runCli(
+          [
+            "fetch",
+            "https://merchant.example",
+            "--max-cost-usd",
+            "ten",
+            ...extra,
+          ],
+          { ...io, env: withKey, fetchApi: vi.fn() },
+        ),
+      ).toBe(EXIT_USAGE);
+      const output = JSON.parse(io.err[0]);
+      expect(output).toMatchObject({
+        schema_version: schemaVersion,
+        command: "fetch",
+        error: { code: "INVALID_ARGUMENT" },
+      });
+      expect(output).not.toHaveProperty("meta");
+    }
+  });
+
+  it("keeps the receipt when --raw fetch cannot write stdout", async () => {
+    const io = capture();
+    const result = runCli(
+      ["fetch", "https://merchant.example", "--max-cost-usd", "0.10", "--raw"],
+      {
+        ...io,
+        writeOut: brokenStdout,
+        env: { ...withKey, WEFT_BASE_URL: "https://api.example" },
+        generateIdempotencyKey: () => "raw-key",
+        fetchApi: async () =>
+          new Response(
+            JSON.stringify({
+              status: 200,
+              headers: {},
+              body_base64: "",
+              paid_usd: "0",
+              held_usd: "0",
+              payment_status: "free",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+      },
+    );
+    await expect(result).resolves.toBe(EXIT_INTERNAL);
+    const output = JSON.parse(io.err[0]);
+    expect(output).toMatchObject({
+      schema_version: "1",
+      ok: false,
+      command: "fetch",
+      meta: { idempotency_key: "raw-key" },
+      error: { code: "RESULT_OUTPUT_FAILED", details: { receipt: {} } },
+    });
+    expect(Object.keys(output)).toEqual([
+      "schema_version",
+      "ok",
+      "command",
+      "meta",
+      "error",
+    ]);
+  });
+
+  it("reports OUTPUT_FAILED when help cannot write stdout", async () => {
+    const io = capture();
+    const result = runCli(["--help"], {
+      ...io,
+      writeOut: brokenStdout,
+      env: {},
+    });
+    await expect(result).resolves.toBe(EXIT_INTERNAL);
+    expect(JSON.parse(io.err[0])).toMatchObject({
+      schema_version: "1",
+      ok: false,
+      command: "help",
+      error: { code: "OUTPUT_FAILED" },
+    });
+  });
+
+  it("validates me options before any API call", async () => {
+    const io = capture();
+    const fetchApi = vi.fn();
+    expect(
+      await runCli(["me", "--page", "1"], { ...io, env: withKey, fetchApi }),
+    ).toBe(EXIT_USAGE);
+    expect(JSON.parse(io.err[0]).error.code).toBe("UNKNOWN_OPTION");
+    expect(fetchApi).not.toHaveBeenCalled();
+  });
+
+  it("resolves credentials before validating the command", async () => {
+    const io = capture();
+    expect(await runCli(["search"], { ...io, env: {} })).toBe(EXIT_AUTH);
+    expect(JSON.parse(io.err[0]).error.code).toBe("API_KEY_REQUIRED");
+  });
+
+  it("reports OUTPUT_FAILED when a synchronous writer throws", async () => {
+    const io = capture();
+    const result = runCli(["me"], {
+      ...io,
+      writeOut: brokenStdout,
+      env: withKey,
+      fetchApi: async () =>
+        new Response(JSON.stringify({ data: { id: 1 } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    await expect(result).resolves.toBe(EXIT_INTERNAL);
+    expect(JSON.parse(io.err[0])).toMatchObject({
+      ok: false,
+      command: "me",
+      error: { code: "OUTPUT_FAILED" },
+    });
+  });
+
+  it("keeps the success envelope key order", async () => {
+    const io = capture();
+    await runCli(
+      ["fetch", "https://merchant.example", "--max-cost-usd", "0.10", "--raw"],
+      {
+        ...io,
+        env: { ...withKey, WEFT_BASE_URL: "https://api.example" },
+        generateIdempotencyKey: () => "order-key",
+        fetchApi: async () =>
+          new Response(
+            JSON.stringify({
+              status: 200,
+              headers: {},
+              body_base64: "",
+              paid_usd: "0",
+              held_usd: "0",
+              payment_status: "free",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+      },
+    );
+    expect(Object.keys(JSON.parse(io.out[0]))).toEqual([
+      "schema_version",
+      "ok",
+      "command",
+      "meta",
+      "data",
+    ]);
+  });
+});
