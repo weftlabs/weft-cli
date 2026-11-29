@@ -1719,7 +1719,7 @@ describe("command dispatch and output", () => {
             JSON.stringify({
               status: 200,
               headers: {},
-              body_base64: "",
+              body_base64: "c2VjcmV0LWJvZHk=",
               paid_usd: "0",
               held_usd: "0",
               payment_status: "free",
@@ -1735,8 +1735,20 @@ describe("command dispatch and output", () => {
       ok: false,
       command: "fetch",
       meta: { idempotency_key: "raw-key" },
-      error: { code: "RESULT_OUTPUT_FAILED", details: { receipt: {} } },
+      error: { code: "RESULT_OUTPUT_FAILED" },
     });
+    // The receipt keeps every response field except the body.
+    expect(output.error.details).toEqual({
+      receipt: {
+        status: 200,
+        headers: {},
+        paidUsd: "0",
+        heldUsd: "0",
+        paymentStatus: "free",
+      },
+    });
+    expect(io.err[0]).not.toContain("c2VjcmV0LWJvZHk=");
+    expect(io.err[0]).not.toMatch(/body_?base64/i);
     expect(Object.keys(output)).toEqual([
       "schema_version",
       "ok",
