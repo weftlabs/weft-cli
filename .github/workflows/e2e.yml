@@ -3,7 +3,8 @@ name: Staging E2E
 # An inert docs-only diff (markdown, docs/, agent harness paths) keeps the
 # required `e2e` check present but skips the staging smoke: the build and the
 # smoke exercise the CLI binary, and a docs change does not alter it. The job
-# still runs the secret check, so a missing secret on `main` still fails.
+# still runs the secret check, so a missing secret on `main` still fails. The
+# path rules live in scripts/docs-only-scope.sh (e2e mode).
 on:
   pull_request:
   push:
@@ -36,22 +37,9 @@ jobs:
           fetch-depth: 0
       - name: Detect inert docs-only change
         id: scope
-        run: |
-          base='${{ github.event.pull_request.base.sha || github.event.before }}'
-          docs_only=true
-          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
-            # Unknown base: fail open and run the smoke.
-            docs_only=false
-          else
-            while IFS= read -r path; do
-              case "$path" in
-                *.md|docs/*|.opencode/*) ;;
-                *) docs_only=false; break ;;
-              esac
-            done < <(git diff --name-only "$base" HEAD)
-          fi
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "inert docs-only diff: $docs_only"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash scripts/docs-only-scope.sh e2e "$BASE" | tee -a "$GITHUB_OUTPUT"
       # Fork and Dependabot PRs never receive Actions secrets, so they skip. The
       # staging key stays out of Dependabot secrets on purpose. The smoke runs on
       # main after merge. Everywhere else a missing key fails: a silent skip on
@@ -80,7 +68,7 @@ jobs:
         if: steps.secret.outputs.present == 'true' && steps.scope.outputs.docs_only != 'true'
         uses: actions/setup-node@v7
         with:
-          node-version: 24.22.1
+          node-version-file: .mise.toml
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - name: Install dependencies

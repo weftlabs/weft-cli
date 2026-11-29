@@ -50,7 +50,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
-          node-version: 24.22.1
+          node-version-file: .mise.toml
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - name: Verify tag matches package.json

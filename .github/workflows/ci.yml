@@ -6,7 +6,8 @@ name: CI
 # package; skills/** is read by the same test and checked by the required
 # `drift` workflow. This repo is public and branch protection requires `ci`,
 # so the check must stay present — the job still runs and reports success;
-# only the gated steps are skipped.
+# only the gated steps are skipped. The path rules live in
+# scripts/docs-only-scope.sh (ci mode).
 on:
   pull_request:
   push:
@@ -37,25 +38,9 @@ jobs:
           fetch-depth: 0
       - name: Detect inert docs-only change
         id: scope
-        run: |
-          base='${{ github.event.pull_request.base.sha || github.event.before }}'
-          docs_only=true
-          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
-            # Unknown base: fail open and run CI.
-            docs_only=false
-          else
-            while IFS= read -r path; do
-              case "$path" in
-                # tests/docs-contract.test.ts reads these and they ship in the
-                # npm package: keep CI on for them.
-                README.md|docs/contract.md) docs_only=false; break ;;
-                *.md|docs/*|.opencode/*) ;;
-                *) docs_only=false; break ;;
-              esac
-            done < <(git diff --name-only "$base" HEAD)
-          fi
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "inert docs-only diff: $docs_only"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash scripts/docs-only-scope.sh ci "$BASE" | tee -a "$GITHUB_OUTPUT"
       - name: Setup pnpm
         if: steps.scope.outputs.docs_only != 'true'
         uses: pnpm/action-setup@v6
@@ -63,7 +48,7 @@ jobs:
         if: steps.scope.outputs.docs_only != 'true'
         uses: actions/setup-node@v7
         with:
-          node-version: 24.22.1
+          node-version-file: .mise.toml
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - name: Install dependencies
