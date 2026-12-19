@@ -8,17 +8,17 @@ Command-line client for the Weft buyer runtime. The npm package name is `@weftla
 
 - Node >= 18, pnpm, TypeScript, tsup, Vitest, ESLint, Prettier.
 - Runtime dependency: published `@weftlabs/sdk`. Not a workspace link.
-- Mise owns Node, pnpm, and lefthook.
+- Mise owns Bun, Node, pnpm, and lefthook.
 
 ## Commands
 
 ```sh
 mise install
 mise exec -- pnpm install --frozen-lockfile
-mise exec -- pnpm run lint:check
-mise exec -- pnpm run format:check
-mise exec -- pnpm run typecheck
-mise exec -- pnpm run build
+mise exec -- bun --no-install --bun run lint:check
+mise exec -- bun --no-install --bun run format:check
+mise exec -- bun --no-install --bun run typecheck
+mise exec -- bun --no-install --bun run build
 mise exec -- pnpm run test:unit
 mise exec -- node scripts/test-packed-artifact.mjs
 ```

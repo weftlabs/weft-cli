@@ -20,7 +20,7 @@ Install [Mise](https://mise.jdx.dev/getting-started.html) and Git first.
 [Activate Mise in your interactive shell](https://mise.jdx.dev/getting-started.html#activate-mise)
 once. Run the blocks below separately from the repository root; after tool
 installation, wait for the next shell prompt before installing dependencies. [`.mise.toml`](.mise.toml) owns the
-Node, pnpm, and lefthook versions; [`package.json`](package.json) and
+Bun, Node, pnpm, and lefthook versions; [`package.json`](package.json) and
 [`pnpm-lock.yaml`](pnpm-lock.yaml) own dependencies. The CLI uses the published
 `@weftlabs/sdk`, not a local SDK checkout.
 
@@ -44,7 +44,7 @@ lefthook install
 Build the source and check local help without authentication:
 
 ```sh
-pnpm run build
+bun --no-install --bun run build
 WEFT_SKIP_SKILL_INSTALL=1 node bin/weft.mjs --help
 ```
 
@@ -58,11 +58,22 @@ Help verifies local command loading, not live API or payment behavior.
 The local quality commands are owned by `package.json`:
 
 ```sh
-pnpm run lint:check
-pnpm run format:check
-pnpm run typecheck
+bun --no-install --bun run lint:check
+bun --no-install --bun run format:check
+bun --no-install --bun run typecheck
 pnpm run test:unit
 ```
+
+Bun 1.4.5 runs ESLint, Prettier, TypeScript, and tsup in development and CI.
+`--bun` selects the runtime even for Node shebangs. `--no-install` keeps
+dependency installation with pnpm and its workspace policies. Keep
+`pnpm-lock.yaml` as the only lockfile. SDK updates hand off only that file
+and `package.json`.
+
+CI compares the Bun build byte for byte with `pnpm run build` on Node.
+Keep Vitest forks and `node --test` on Node to exercise the consumer runtime.
+Staging, SDK automation, packaging, and publishing retain their Node and
+pnpm commands. The installed CLI, npx, and MCPB need no Bun installation.
 
 Unit tests use mocked API responses and temporary local state. Some test
 fixtures copy the vendored Skill into `dist/` and install it into temporary
