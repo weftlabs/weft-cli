@@ -3,6 +3,8 @@
 Use Weft from a shell or an autonomous agent. Application code should use the
 separate [`@weftlabs/sdk`](https://github.com/weftlabs/weft-sdk/blob/main/typescript/README.md) package. The human-oriented
 CLI guide is at [weftlabs.com/x402/cli](https://weftlabs.com/x402/cli).
+For command syntax and output fields, see the [CLI contract](docs/contract.md)
+and run `weft --help` with your installed version.
 
 The CLI moved from `weft-sdk` on 2026-10-04. The package name is still `@weftlabs/cli`.
 
@@ -100,6 +102,18 @@ npx --package @weftlabs/cli weft fetch "https://merchant.example/search" \
 npx --package @weftlabs/cli weft --help
 ```
 
+## Search results
+
+Each result in `data.results` can contain multiple endpoints. To list the
+available URLs with [jq](https://jqlang.org/), run:
+
+```sh
+npx --package @weftlabs/cli weft search "weather data API" --max-results 5 \
+  | jq -r '.data.results[].endpoints[].url // empty'
+```
+
+Review the endpoint's method, inputs, and price before fetching it.
+
 ## Fetch results
 
 One `weft fetch` call saves the exact response bytes before it prints its JSON
@@ -145,8 +159,10 @@ fails, for example because a pipe closes, `RESULT_OUTPUT_FAILED` on stderr keeps
 the receipt and saved paths. Read the saved file to recover without another
 fetch. These delivery errors use exit code `5`.
 
-Existing scripts can select `weft fetch ... --raw`. This retains the version 1
-SDK envelope with `data.bodyBase64` and does not save local files. Other commands
+If a pipeline reads `data.bodyBase64`, add `--raw` to the fetch command.
+For example, `weft fetch "https://merchant.example/data" --max-cost-usd 0.05 --raw`
+retains the version 1 SDK envelope with `data.bodyBase64` and does not save
+local files. Other commands
 retain their version 1 output. There is one fetch operation for every body size.
 Hosts can still limit the text shown to a model; use the saved path when stdout
 is clipped.
@@ -208,7 +224,7 @@ weft balance
 
 ### The `weft` Skill
 
-Installing the package does not write to the machine. Install the `weft` Skill
+Installing the package leaves agent host directories untouched. Install the `weft` Skill
 (`SKILL.md` plus `rules/cli.md`, vendored from
 [weftlabs/skills](https://github.com/weftlabs/skills)) with:
 
