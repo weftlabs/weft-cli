@@ -1,9 +1,11 @@
 # CLI commands
 
-| CLI command | API operation |
+| CLI command | API operation or local action |
 | --- | --- |
 | `weft bootstrap` | `createAccountBootstrap` |
 | `weft auth status` | `getAccountBootstrap` |
+| `weft skill install` | Install the bundled Weft Skill for detected hosts |
+| `weft skill install NAME --agent HOST [--global]` | Run the public Skills CLI to install a workflow Skill |
 | `weft me` | `getMe` |
 | `weft balance` | `getBalance` |
 | `weft search QUERY` | `search` |
@@ -13,13 +15,20 @@
 
 ## CLI contract
 
-Authentication precedence is explicit `--api-key-stdin`, then `WEFT_API_KEY`,
+For `me`, `balance`, `search`, `fetch`, and `purchases`, authentication
+precedence is explicit `--api-key-stdin`, then `WEFT_API_KEY`,
 then the protected local bootstrap or legacy OAuth credential store. A
 `--api-key VALUE` argument is rejected so credentials do not leak into shell
 history or process listings. Legacy stored OAuth credentials refresh before expiry.
+`weft bootstrap` creates a credential without a buyer key. `weft auth status`
+reads the stored credential even when `WEFT_API_KEY` is set. Skill installation
+requires no Weft credentials.
+
 The API origin defaults to `https://weft.network` and can be changed with
 `WEFT_BASE_URL` or `--base-url`; stored credentials retain their API origin.
-Every API origin, including a stored one, must use `https`. Plain `http` is
+Use HTTPS for remote origins. The published `@weftlabs/cli@0.31.0` does
+not enforce this check. The source build on `main` checks every API origin,
+including a stored one. Plain `http` is
 accepted only for `localhost`, `127.0.0.0/8`, and `::1`. Any other origin exits
 with code 2 (`INSECURE_BASE_URL`) before a credential is sent.
 
@@ -53,8 +62,8 @@ retry key. A failed stdout write returns `RESULT_OUTPUT_FAILED`, with the
 receipt and any saved paths. Both use exit code `5`; reading a saved local file
 requires no fetch or payment.
 
-`weft --help` returns every command, global option, authentication method, and
-exit code as JSON. `weft <command> --help` returns command-specific usage and
+`weft --help` lists commands, global options, API key inputs, and exit codes
+as JSON. `weft <command> --help` returns command-specific usage and
 options. Help does not require authentication or make a network request.
 
 Exit codes are stable:
