@@ -51,21 +51,34 @@ jobs:
           node-version-file: .mise.toml
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
+      - name: Setup Bun for development tools
+        if: steps.scope.outputs.docs_only != 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.5"
       - name: Install dependencies
         if: steps.scope.outputs.docs_only != 'true'
-        run: pnpm install --frozen-lockfile
+        run: |
+          grep -Fx "bun = \"$(bun --version)\"" .mise.toml
+          pnpm install --frozen-lockfile
       - name: Lint
         if: steps.scope.outputs.docs_only != 'true'
-        run: pnpm run lint:check
+        run: bun --no-install --bun run lint:check
       - name: Format check
         if: steps.scope.outputs.docs_only != 'true'
-        run: pnpm run format:check
+        run: bun --no-install --bun run format:check
       - name: Typecheck
         if: steps.scope.outputs.docs_only != 'true'
-        run: pnpm run typecheck
-      - name: Build
+        run: bun --no-install --bun run typecheck
+      - name: Compare Bun build with Node release build
         if: steps.scope.outputs.docs_only != 'true'
-        run: pnpm run build
+        run: |
+          pnpm run build
+          mv dist "$RUNNER_TEMP/node-dist"
+          bun --no-install --bun run build
+          diff -ru "$RUNNER_TEMP/node-dist" dist
+          git diff --exit-code -- pnpm-lock.yaml
+          test ! -e bun.lock && test ! -e bun.lockb
       - name: Unit tests
         if: steps.scope.outputs.docs_only != 'true'
         run: pnpm run test:unit
