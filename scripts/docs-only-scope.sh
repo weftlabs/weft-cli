@@ -7,7 +7,7 @@
 # is read by the same test. e2e mode treats them as inert: the staging smoke
 # exercises the CLI binary only.
 set -euo pipefail
-mode="${1:?mode}"
+mode="${1-}"
 base="${2-}"
 case "$mode" in ci | e2e) ;; *)
   echo "mode must be ci or e2e" >&2
