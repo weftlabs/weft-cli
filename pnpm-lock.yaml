@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@weftlabs/sdk':
-        specifier: ^0.31.0
-        version: 0.31.0(@x402/core@2.35.0)
+        specifier: ^0.32.21
+        version: 0.32.21(@x402/core@2.35.0)
     devDependencies:
       '@types/node':
         specifier: ^26.6.5
@@ -651,8 +651,8 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
-  '@weftlabs/sdk@0.31.0':
-    resolution: {integrity: sha512-eTsZ7uvxQ3kZ4XFkv3+q6PQyCpsr46pQlLTFSZskE10vk/IvDvOisDm4e7CZJMVgHcGsn8DEzEG1XwKV4iotmg==}
+  '@weftlabs/sdk@0.32.21':
+    resolution: {integrity: sha512-pZ0V/c/RvnDCPIjgxkRTtrGP1IGQaN2vO7IP9hkWDNSdOQr0vM0AzhN/B1LkbVe+G6w33D693/t1oPWuz1zNDw==}
     engines: {node: '>=18.0.0'}
     peerDependencies:
       '@x402/core': ^2.24.0
@@ -2088,7 +2088,7 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
-  '@weftlabs/sdk@0.31.0(@x402/core@2.35.0)':
+  '@weftlabs/sdk@0.32.21(@x402/core@2.35.0)':
     dependencies:
       '@x402/core': 2.35.0
 
